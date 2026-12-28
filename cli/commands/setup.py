@@ -273,10 +273,19 @@ def setup_status(
     raise typer.Exit(0 if report["ready"] else 1)
 
 
+_ARBITRUM_USDC_ROUTES = {
+    "base": "https://www.bitpont.com/bridge/base/usdc/arbitrum/usdc/",
+    "ethereum": "https://www.bitpont.com/bridge/ethereum/usdc/arbitrum/usdc/",
+    "solana": "https://www.bitpont.com/bridge/solana/usdc/arbitrum/usdc/",
+}
+
+
 @setup_app.command("hl-onboard")
 def setup_hl_onboard(
     mainnet: bool = typer.Option(False, "--mainnet",
                                  help="Check against mainnet (default: testnet)"),
+    usdc_from: str = typer.Option("", "--usdc-from",
+                                  help="Optional Bitpont link to Arbitrum from base, ethereum or solana (mainnet only)"),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
 ):
     """Helper for the Hyperliquid wallet onboarding (web-action) step.
@@ -285,8 +294,7 @@ def setup_hl_onboard(
     deposits/claims work. There is no headless EIP-191 verification endpoint
     discoverable in this repo, so this command reports the wallet, its current
     onboarding status (read-only probe), and the REAL browser action URL — it
-    does NOT fabricate an endpoint. The URL is the same one used by
-    'hl setup claim-usdyp'.
+    does NOT fabricate an endpoint. The testnet URL is shared with 'hl setup claim-usdyp'.
     """
     project_root = str(Path(__file__).resolve().parent.parent.parent)
     if project_root not in sys.path:
@@ -298,9 +306,26 @@ def setup_hl_onboard(
         check_hl_onboarding,
     )
 
+    if usdc_from and (not mainnet or usdc_from not in _ARBITRUM_USDC_ROUTES):
+        raise typer.BadParameter("--usdc-from requires --mainnet and one of base, ethereum, solana")
+
     address = _resolve_address()
     check = check_hl_onboarding(testnet=not mainnet)
     onboard_url = HL_TESTNET_ONBOARD_URL if not mainnet else None
+
+    funding = None
+    if mainnet and address and check["status"] == "action_needed":
+        onboard_url = "https://app.hyperliquid.xyz/trade"
+        if usdc_from:
+            funding = {
+                "source": usdc_from,
+                "review_url": _ARBITRUM_USDC_ROUTES[usdc_from],
+                "notice": (
+                    "Optional Bitpont bridge to your own Arbitrum wallet. Verify the recipient, native USDC, "
+                    "minimum output and fees. Bitpont can earn a fee. The Hyperliquid deposit is separate. "
+                    "Confirm receipt and have ETH on Arbitrum for gas before depositing."
+                ),
+            }
 
     if json_output:
         import json
@@ -308,6 +333,7 @@ def setup_hl_onboard(
             "address": address,
             "network": "testnet" if not mainnet else "mainnet",
             "onboarding": check,
+            **({"usdc_bridge": funding} if funding else {}),
             # Labeled clearly: this is a browser action, NOT an API endpoint.
             "browser_action_url": onboard_url,
             "verification_flow": "web-connect",  # no headless EIP-191 path in repo
@@ -330,7 +356,11 @@ def setup_hl_onboard(
                    "then re-run this command.")
         raise typer.Exit(1)
 
-    if onboard_url:
+    if check["status"] != "action_needed":
+        typer.echo("Could not verify onboarding. Check the connection and retry before funding.")
+        raise typer.Exit(1)
+
+    if not mainnet:
         typer.echo("Action needed (one-time, ~30s, cannot be done headlessly):")
         typer.echo(f"  1. Open {onboard_url}")
         typer.echo(f"  2. Connect this wallet: {address}")
@@ -339,6 +369,8 @@ def setup_hl_onboard(
         typer.echo("NOTE: no headless EIP-191 verification endpoint exists in this "
                    "repo; the step above is a browser action.")
     else:
-        typer.echo("Action needed: deposit funds to this wallet on mainnet, "
-                   "then re-run: hl setup status")
+        if funding:
+            typer.echo(funding["notice"])
+            typer.echo(funding["review_url"])
+        typer.echo(f"Review the deposit manually at {onboard_url}, then re-run: hl setup status --mainnet")
     raise typer.Exit(1)
