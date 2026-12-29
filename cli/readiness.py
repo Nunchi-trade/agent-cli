@@ -33,7 +33,9 @@ once below as HL_TESTNET_ONBOARD_URL and reused. No URL is invented.
 """
 from __future__ import annotations
 
+import math
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -141,17 +143,24 @@ def _resolve_address() -> Optional[str]:
 def check_hl_onboarding(testnet: bool = True) -> Dict[str, Any]:
     """Has the wallet been onboarded/funded on Hyperliquid?
 
-    Determined read-only via the HL Info API (clearinghouseState). A non-zero
-    account value (or any open position) means HL has seen and funded the
-    wallet. If the wallet is unseen / unfunded this cannot be fixed headlessly,
-    so we return action_needed plus the REAL onboarding URL. If we cannot reach
-    HL we return 'unknown' rather than guessing.
+    The read-only clearinghouseState probe covers perp margin and positions.
+    Zero margin with no positions warrants manual review, since the user may
+    have spot balances. Incomplete or unavailable state returns 'unknown'.
     """
-    address = _resolve_address()
+    return _check_hl_onboarding_for_address(_resolve_address(), testnet=testnet)
+
+
+def _check_hl_onboarding_for_address(address: Optional[str], *, testnet: bool) -> Dict[str, Any]:
+    """Probe the same wallet that the caller will display."""
     if not address:
         return _check("hl_onboarding", "action_needed",
                       "no wallet to check; configure a wallet first "
                       "(run 'hl wallet auto')")
+
+    # The keystore list derives addresses from filenames, including unrelated JSON files.
+    if (not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address)
+            or address == "0x" + "0" * 40):
+        return _check("hl_onboarding", "unknown", "invalid wallet address; check the configured wallet")
 
     net = "testnet" if testnet else "mainnet"
     try:
@@ -171,12 +180,17 @@ def check_hl_onboarding(testnet: bool = True) -> Dict[str, Any]:
         return _check("hl_onboarding", "unknown",
                       f"unexpected HL response for {address} on {net}")
 
-    margin = state.get("marginSummary", {}) or {}
+    margin = state.get("marginSummary")
+    raw_value = margin.get("accountValue") if isinstance(margin, dict) else None
     try:
-        account_value = float(margin.get("accountValue", 0) or 0)
-    except (TypeError, ValueError):
-        account_value = 0.0
-    has_positions = bool(state.get("assetPositions"))
+        account_value = float(raw_value)
+    except (TypeError, ValueError, OverflowError):
+        account_value = math.nan
+    positions = state.get("assetPositions")
+    if (isinstance(raw_value, bool) or not math.isfinite(account_value)
+            or account_value < 0 or not isinstance(positions, list)):
+        return _check("hl_onboarding", "unknown", f"incomplete account state on {net}")
+    has_positions = bool(positions)
 
     if account_value > 0 or has_positions:
         return _check("hl_onboarding", "pass",
@@ -187,7 +201,8 @@ def check_hl_onboarding(testnet: bool = True) -> Dict[str, Any]:
         "This needs a one-time browser action and cannot be done headlessly: "
         f"connect the wallet at {HL_TESTNET_ONBOARD_URL}, then deposit/fund."
         if testnet else
-        f"{address} not yet funded on {net}; deposit funds to enable trading."
+        f"{address} has zero perp account value and no positions on {net}. "
+        "Review existing spot balances and pending transfers before adding funds."
     )
     return _check("hl_onboarding", "action_needed", detail)
 
