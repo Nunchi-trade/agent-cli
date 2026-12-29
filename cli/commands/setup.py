@@ -302,15 +302,15 @@ def setup_hl_onboard(
 
     from cli.readiness import (
         HL_TESTNET_ONBOARD_URL,
+        _check_hl_onboarding_for_address,
         _resolve_address,
-        check_hl_onboarding,
     )
 
     if usdc_from and (not mainnet or usdc_from not in _ARBITRUM_USDC_ROUTES):
         raise typer.BadParameter("--usdc-from requires --mainnet and one of base, ethereum, solana")
 
     address = _resolve_address()
-    check = check_hl_onboarding(testnet=not mainnet)
+    check = _check_hl_onboarding_for_address(address, testnet=not mainnet)
     onboard_url = HL_TESTNET_ONBOARD_URL if not mainnet else None
 
     funding = None
@@ -357,7 +357,7 @@ def setup_hl_onboard(
         raise typer.Exit(1)
 
     if check["status"] != "action_needed":
-        typer.echo("Could not verify onboarding. Check the connection and retry before funding.")
+        typer.echo("Could not verify onboarding. Check the wallet and connection before funding.")
         raise typer.Exit(1)
 
     if not mainnet:

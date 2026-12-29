@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -146,11 +147,20 @@ def check_hl_onboarding(testnet: bool = True) -> Dict[str, Any]:
     Zero margin with no positions warrants manual review, since the user may
     have spot balances. Incomplete or unavailable state returns 'unknown'.
     """
-    address = _resolve_address()
+    return _check_hl_onboarding_for_address(_resolve_address(), testnet=testnet)
+
+
+def _check_hl_onboarding_for_address(address: Optional[str], *, testnet: bool) -> Dict[str, Any]:
+    """Probe the same wallet that the caller will display."""
     if not address:
         return _check("hl_onboarding", "action_needed",
                       "no wallet to check; configure a wallet first "
                       "(run 'hl wallet auto')")
+
+    # The keystore list derives addresses from filenames, including unrelated JSON files.
+    if (not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address)
+            or address == "0x" + "0" * 40):
+        return _check("hl_onboarding", "unknown", "invalid wallet address; check the configured wallet")
 
     net = "testnet" if testnet else "mainnet"
     try:

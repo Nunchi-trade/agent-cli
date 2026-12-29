@@ -89,3 +89,42 @@ def test_connection_error_never_prompts_funding(monkeypatch, account):
     assert "Could not verify" in result.stdout
     assert "deposit" not in result.stdout.lower()
     assert "https://" not in result.stdout
+
+
+def test_mainnet_probes_the_wallet_it_displays(monkeypatch, account):
+    # A keystore refresh can change which address sorts first between reads.
+    wallets = iter([address, "0x" + "34" * 20])
+    monkeypatch.setattr(readiness, "_resolve_address", lambda: next(wallets))
+    info = sys.modules["hyperliquid.info"].Info()
+    queried = []
+
+    def state(path, request):
+        queried.append(request["user"])
+        value = "5" if request["user"] == address else "0"
+        return {"marginSummary": {"accountValue": value}, "assetPositions": []}
+
+    monkeypatch.setattr(info, "post", state)
+    result = runner.invoke(setup_app, ["hl-onboard", "--mainnet", "--usdc-from", "base", "--json"])
+    data = json.loads(result.stdout)
+    assert queried == [data["address"]] == [address]
+    assert result.exit_code == 0
+    assert data["browser_action_url"] is None
+    assert "usdc_bridge" not in data
+
+
+@pytest.mark.parametrize("invalid", ["0xbackup", "0x" + "gg" * 20, "0x" + "00" * 20])
+def test_bad_keystore_name_never_prompts_funding(monkeypatch, account, invalid):
+    monkeypatch.setattr(readiness, "_resolve_address", lambda: invalid)
+    info = sys.modules["hyperliquid.info"].Info()
+    monkeypatch.setattr(info, "post", lambda *args: pytest.fail("unexpected account lookup"))
+    result = runner.invoke(setup_app, ["hl-onboard", "--mainnet", "--usdc-from", "base", "--json"])
+    data = json.loads(result.stdout)
+    assert result.exit_code == 1
+    assert data["onboarding"]["status"] == "unknown"
+    assert data["browser_action_url"] is None
+    assert "usdc_bridge" not in data
+
+    human = runner.invoke(setup_app, ["hl-onboard", "--mainnet", "--usdc-from", "base"])
+    assert human.exit_code == 1
+    assert "invalid wallet address" in human.stdout
+    assert "https://" not in human.stdout
